@@ -1,8 +1,13 @@
+import html as html_lib
+import json
 import os
 import re
+import urllib.request
+from pathlib import Path
 from typing import Optional, List, Dict, Any
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.staticfiles import StaticFiles
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from youtube_transcript_api import YouTubeTranscriptApi
@@ -20,6 +25,7 @@ from models import ExportData, ChatSession, Message, Video, Bookmark, Note
 
 load_dotenv()
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
+WEB_ROOT = Path(__file__).resolve().parent
 
 app = FastAPI(title="VidMind FastAPI Backend")
 
@@ -39,15 +45,10 @@ class ExportRequest(BaseModel):
     format: str
     session_id: str
 
-import urllib.request
-import html as html_lib
-
 def get_yt_metadata(url):
     try:
         req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
         html = urllib.request.urlopen(req, timeout=5).read().decode('utf-8')
-        import re, json, html as html_lib
-        
         match = re.search(r'var ytInitialPlayerResponse = (\{.*?\});', html)
         if match:
             data = json.loads(match.group(1))
@@ -150,6 +151,62 @@ async def load_session(session_id: str):
         "bookmarks": bookmarks,
         "notes": notes
     }
+
+@app.get("/api/youtube/search")
+def search_youtube(q: str = Query(..., min_length=1, max_length=120),
+                   captions: bool = False):
+    query = q.strip()
+    if not query:
+        raise HTTPException(status_code=422, detail="Enter a YouTube search term.")
+
+    api_key = os.getenv("YOUTUBE_API_KEY", "").strip()
+    if not api_key:
+        raise HTTPException(status_code=503, detail="YouTube search requires YOUTUBE_API_KEY on the server.")
+
+    params = {
+        "part": "snippet",
+        "type": "video",
+        "maxResults": 8,
+        "q": query,
+        "key": api_key,
+    }
+    if captions:
+        params["videoCaption"] = "closedCaption"
+    try:
+        with urllib.request.urlopen(
+            "https://www.googleapis.com/youtube/v3/search?" + urlencode(params),
+            timeout=8,
+        ) as response:
+            data = json.load(response)
+    except HTTPError as exc:
+        try:
+            errors = json.load(exc).get("error", {}).get("errors", [])
+        except ValueError:
+            errors = []
+        finally:
+            exc.close()
+        quota_reasons = {"quotaExceeded", "dailyLimitExceeded", "rateLimitExceeded", "userRateLimitExceeded"}
+        if exc.code == 429 or any(error.get("reason") in quota_reasons for error in errors):
+            raise HTTPException(status_code=429, detail="YouTube search quota reached. Try again later.") from None
+        raise HTTPException(status_code=502, detail="YouTube search failed. Check the server's YouTube API configuration.") from None
+    except (URLError, TimeoutError, ValueError):
+        raise HTTPException(status_code=502, detail="YouTube search is temporarily unavailable.") from None
+
+    results = []
+    for item in data.get("items", []):
+        video_id = item.get("id", {}).get("videoId", "")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+            continue
+        snippet = item["snippet"]
+        results.append({
+            "videoId": video_id,
+            "url": f"https://www.youtube.com/watch?v={video_id}",
+            "title": html_lib.unescape(snippet["title"]),
+            "channel": html_lib.unescape(snippet["channelTitle"]),
+            "thumb": f"https://img.youtube.com/vi/{video_id}/mqdefault.jpg",
+        })
+    return {"results": results}
+
 
 @app.post("/api/video")
 async def add_video(req: VideoRequest):
@@ -471,5 +528,17 @@ async def export_chat(req: ExportRequest):
             
     raise HTTPException(status_code=400, detail="Unsupported format")
 
-# Mount static files at root AFTER all API routes to serve index.html, styles.css, and app.js
-app.mount("/", StaticFiles(directory=".", html=True), name="static")
+@app.get("/", include_in_schema=False)
+@app.get("/index.html", include_in_schema=False)
+def serve_index():
+    return FileResponse(WEB_ROOT / "index.html")
+
+
+@app.get("/styles.css", include_in_schema=False)
+def serve_styles():
+    return FileResponse(WEB_ROOT / "styles.css")
+
+
+@app.get("/app.js", include_in_schema=False)
+def serve_script():
+    return FileResponse(WEB_ROOT / "app.js")

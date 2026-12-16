@@ -9,6 +9,7 @@ services:
     environment:
       # These environment variables will be picked up from your .env file
       - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - YOUTUBE_API_KEY=${YOUTUBE_API_KEY:-}
       - MONGO_URI=mongodb://vidmind-mongo:27017/vidmind
     depends_on:
       - vidmind-mongo

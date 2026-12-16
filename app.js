@@ -54,6 +54,16 @@ const API = {
     return await res.json();
   },
 
+  async searchYouTube(query, captions) {
+    const params = new URLSearchParams({ q: query, captions });
+    const response = await fetch(`${API_BASE}/youtube/search?${params}`);
+    const data = await response.json();
+    if (!response.ok) {
+      throw new Error(typeof data.detail === 'string' ? data.detail : 'YouTube search failed.');
+    }
+    return data.results;
+  },
+
   /**
    * POST /api/video
    * Add a YouTube video and process it (transcript extraction, FAISS indexing)
@@ -141,6 +151,9 @@ const els = {
   saveSessionBtn:    $('saveSessionBtn'),
   videoUrlInput:     $('videoUrlInput'),
   addVideoBtn:       $('addVideoBtn'),
+  youtubeSearchForm: $('youtubeSearchForm'),
+  youtubeSearchStatus: $('youtubeSearchStatus'),
+  youtubeSearchResults: $('youtubeSearchResults'),
   loadingBar:        $('loadingBar'),
   videoList:         $('videoList'),
   chatTargetGroup:   $('chatTargetGroup'),
@@ -279,7 +292,22 @@ function updateSessionLabel(name) {
 /* ═══════════════════════════════════════════════════════════
    VIDEO MANAGEMENT
 ═══════════════════════════════════════════════════════════ */
+let videoImportPending = false;
+
 async function addVideo(url) {
+  if (videoImportPending) {
+    toast('Wait for the current video to finish loading.', 'info');
+    return;
+  }
+  videoImportPending = true;
+  try {
+    await importVideo(url);
+  } finally {
+    videoImportPending = false;
+  }
+}
+
+async function importVideo(url) {
   if (!url || (!url.includes('youtube.com') && !url.includes('youtu.be'))) {
     toast('Please enter a valid YouTube URL', 'error');
     return;
@@ -338,6 +366,73 @@ els.addVideoBtn.addEventListener('click', () => addVideo(els.videoUrlInput.value
 els.videoUrlInput.addEventListener('keydown', e => {
   if (e.key === 'Enter') addVideo(els.videoUrlInput.value.trim());
 });
+
+els.youtubeSearchForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  const form = els.youtubeSearchForm;
+  const submit = form.querySelector('button[type="submit"]');
+  if (submit.disabled) return;
+
+  const fields = new FormData(form);
+  const query = fields.get('q').trim();
+  if (!query) return;
+
+  const results = els.youtubeSearchResults;
+  const status = els.youtubeSearchStatus;
+  results.replaceChildren();
+  results.hidden = true;
+  status.textContent = 'Searching YouTube…';
+  submit.disabled = true;
+  try {
+    const videos = await API.searchYouTube(query, fields.has('captions'));
+    status.textContent = videos.length
+      ? `${videos.length} ${videos.length === 1 ? 'video' : 'videos'} found.`
+      : 'No videos found. Try a different search.';
+    results.replaceChildren(...videos.map(createYouTubeResult));
+    results.hidden = videos.length === 0;
+  } catch (error) {
+    status.textContent = error.message || 'YouTube search failed.';
+  } finally {
+    submit.disabled = false;
+  }
+});
+
+function createYouTubeResult(video) {
+  const item = document.createElement('li');
+  const thumbnail = document.createElement('img');
+  thumbnail.src = video.thumb;
+  thumbnail.alt = '';
+  thumbnail.loading = 'lazy';
+
+  const details = document.createElement('div');
+  const title = document.createElement('a');
+  title.href = video.url;
+  title.target = '_blank';
+  title.rel = 'noopener';
+  title.textContent = video.title;
+  const channel = document.createElement('span');
+  channel.textContent = video.channel;
+
+  const add = document.createElement('button');
+  add.type = 'button';
+  add.textContent = 'Add to chat';
+  add.setAttribute('aria-label', `Add to chat: ${video.title}`);
+  add.addEventListener('click', async () => {
+    if (State.videos.some(loaded => loaded.videoId === video.videoId)) {
+      toast('This video is already loaded', 'warning');
+      return;
+    }
+    add.disabled = true;
+    try {
+      await addVideo(video.url);
+    } finally {
+      add.disabled = false;
+    }
+  });
+  details.append(title, channel, add);
+  item.append(thumbnail, details);
+  return item;
+}
 
 async function removeVideo(id) {
   const video = State.videos.find(v => v.id === id);

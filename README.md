@@ -64,6 +64,12 @@ An advanced, AI-powered chatbot that lets you chat with YouTube videos! Extract 
 5. **Open in browser**
    Navigate to `http://localhost:8000`
 
+### Search YouTube from VidMind
+
+1. In [Google Cloud Console](https://console.cloud.google.com/apis/library/youtube.googleapis.com), enable **YouTube Data API v3** for your project.
+2. Create an API key under **APIs & Services → Credentials**, restrict it to YouTube Data API v3, and set `YOUTUBE_API_KEY` in your local `.env` or deployment environment.
+3. Restart VidMind. In the **Videos** sidebar, enter a keyword in **Search YouTube**, optionally select **Has captions**, then choose **Add to chat** on a result.
+
 ### 🐳 Docker Installation
 
 To run the application using Docker:
