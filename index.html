@@ -4,12 +4,13 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#fffefa" />
-  <title>VidMind — Chat with YouTube videos</title>
+  <title>VidMind — Study videos and PDFs</title>
   <link rel="preload" href="/assets/dm-sans.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="preload" href="/assets/lake.png" as="image" media="(min-width: 641px)" />
   <link rel="preload" href="/assets/lake-mobile.png" as="image" media="(max-width: 640px)" />
-  <link rel="stylesheet" href="/styles.css?v=7" />
-  <script src="/app.js?v=7" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=9" />
+  <script src="/assets/study.js?v=2" defer></script>
+  <script src="/app.js?v=9" defer></script>
 </head>
 <body>
   <header class="site-header">
@@ -19,7 +20,7 @@
       </button>
       <nav class="nav-tabs" id="navTabs" aria-label="Main">
         <button class="nav-tab active" data-view="chat" aria-current="page">
-          <i class="icon-message-circle" aria-hidden="true"></i> Chat
+          <i class="icon-graduation-cap" aria-hidden="true"></i> Study
         </button>
         <button class="nav-tab" data-view="bookmarks">
           <i class="icon-bookmark" aria-hidden="true"></i> Bookmarks
@@ -46,8 +47,8 @@
       <div id="discover">
         <div class="hero">
           <div class="hero-content">
-            <h1>Chat with any <em>video</em></h1>
-            <p>Ask questions, get summaries, and take notes from YouTube videos.</p>
+            <h1>Study at your <em>pace</em></h1>
+            <p>Turn YouTube videos and PDFs into study notes, flashcards, and quizzes.</p>
             <form class="search-box" id="youtubeSearchForm" role="search" aria-label="YouTube">
               <span class="youtube-mark" aria-hidden="true"></span>
               <input type="search" name="q" id="videoUrlInput" aria-label="Search YouTube or paste a video link"
@@ -63,6 +64,7 @@
                 <i class="icon-search"></i> <span>Search</span>
               </button>
             </form>
+            <button class="pdf-upload btn-light" id="uploadPdfBtn"><i class="icon-book-open"></i> Upload PDF</button>
           </div>
         </div>
         <div class="shelf page-width">
@@ -97,24 +99,39 @@
         </div>
         <aside class="sources card">
           <div class="panel-bar">
-            <h3>Videos</h3>
-            <button class="btn-light" id="addSource"><i class="icon-plus"></i> Add video</button>
+            <h3>Sources</h3>
+            <button class="btn-light" id="addSource"><i class="icon-plus"></i> Add source</button>
           </div>
           <div class="video-list" id="videoList"></div>
         </aside>
-        <div class="chat-container card">
-          <div class="chat-messages" id="chatMessages" role="log" aria-label="Conversation"></div>
-          <div class="typing-indicator" id="typingIndicator" hidden>VidMind is thinking…</div>
-          <div class="composer">
-            <textarea class="chat-textarea" id="chatInput" aria-label="Message" placeholder="Ask about your videos…" rows="1"></textarea>
-            <div class="input-actions">
-              <label class="context-select">
-                <i class="icon-layers"></i>
-                <select id="chatTarget" aria-label="Choose videos for your question"></select>
-              </label>
-              <button class="btn-accent" id="sendBtn" title="Send message" aria-label="Send message"><i class="icon-arrow-up"></i></button>
+        <div class="learning-panel card">
+          <div class="study-tabs" id="studyTabs" role="group" aria-label="Study mode">
+            <button data-study-tab="chat" aria-pressed="true"><i class="icon-message-circle"></i>Chat</button>
+            <button data-study-tab="notes" aria-pressed="false"><i class="icon-book-open"></i>Study Notes</button>
+            <button data-study-tab="cards" aria-pressed="false"><i class="icon-layers"></i>Flashcards</button>
+            <button data-study-tab="quiz" aria-pressed="false"><i class="icon-list-checks"></i>Quiz</button>
+            <button data-study-tab="progress" aria-pressed="false"><i class="icon-chart-column"></i>Progress</button>
+          </div>
+          <div class="chat-container" id="chatPanel">
+            <div class="chat-messages" id="chatMessages" role="log" aria-label="Conversation"></div>
+            <div class="typing-indicator" id="typingIndicator" hidden>VidMind is thinking…</div>
+            <div class="composer">
+              <textarea class="chat-textarea" id="chatInput" aria-label="Message" placeholder="Ask about your sources…" rows="1"></textarea>
+              <div class="input-actions">
+                <label class="context-select">
+                  <i class="icon-layers"></i>
+                  <select id="chatTarget" aria-label="Choose sources for your question"></select>
+                </label>
+                <button class="btn-accent" id="sendBtn" title="Send message" aria-label="Send message"><i class="icon-arrow-up"></i></button>
+              </div>
             </div>
           </div>
+          <section id="studyPanel" hidden aria-label="Study material">
+            <label id="studySource" hidden>Studying
+              <select id="studyVideo" aria-label="Choose source to study"></select>
+            </label>
+            <div id="studyContent" tabindex="-1"></div>
+          </section>
         </div>
       </div>
     </section>
@@ -141,7 +158,7 @@
           <textarea class="form-textarea" id="bookmarkNote" placeholder="Add a note or quote…" rows="3"></textarea>
         </div>
         <div class="form-group">
-          <label class="form-label" for="bookmarkVideo">Linked Video</label>
+          <label class="form-label" for="bookmarkVideo">Linked source</label>
           <select class="form-select" id="bookmarkVideo">
             <option value="">— None —</option>
           </select>
@@ -161,7 +178,7 @@
     <section class="view page-width library" id="viewNotes">
       <div class="view-header">
         <h2 class="view-title"><i class="icon-notebook-pen"></i> Notes</h2>
-        <p class="view-subtitle">Personal notes linked to your video sessions.</p>
+        <p class="view-subtitle">Personal notes linked to your study sessions.</p>
       </div>
 
       <div class="notes-layout">
@@ -183,8 +200,8 @@
           <div class="note-editor-header">
             <input type="text" class="note-title-input" aria-label="Note title" id="noteTitleInput" placeholder="Note title…" />
             <div class="note-editor-meta">
-              <select aria-label="Link a video" class="form-select note-video-select" id="noteVideoSelect">
-                <option value="">— No video linked —</option>
+              <select aria-label="Link a source" class="form-select note-video-select" id="noteVideoSelect">
+                <option value="">— No source linked —</option>
               </select>
               <button class="btn-icon-sm" id="saveNoteBtn" title="Save note">
                 <i class="icon-save"></i>
@@ -258,12 +275,29 @@
     </form>
   </dialog>
 
+  <dialog id="pdfUpload" aria-labelledby="uploadHeading">
+    <form method="dialog" class="panel-bar">
+      <h3 id="uploadHeading">Upload a PDF</h3>
+      <button class="icon-btn" aria-label="Close upload"><i class="icon-x"></i></button>
+    </form>
+    <p>Choose a PDF with selectable text, up to 10 MB and 300 pages. Extracted text is saved in this session and visible to anyone with access to its history.</p>
+    <input type="file" id="pdfFile" accept="application/pdf,.pdf" hidden />
+    <button id="pickPdf" class="btn-accent"><i class="icon-plus"></i> Choose PDF</button>
+  </dialog>
+  <dialog id="pdfReader" aria-labelledby="pdfTitle">
+    <form method="dialog" class="panel-bar">
+      <h3 id="pdfTitle"></h3>
+      <button class="icon-btn" aria-label="Close PDF text"><i class="icon-x"></i></button>
+    </form>
+    <div id="pdfPages"></div>
+  </dialog>
   <dialog id="helpDialog" aria-labelledby="helpTitle">
     <form method="dialog" class="panel-bar">
       <h3 id="helpTitle">Using VidMind</h3>
       <button class="icon-btn" aria-label="Close help"><i class="icon-x"></i></button>
     </form>
-    <p>Search by topic or paste a YouTube link. Select a video to start a chat, then add more videos from the chat panel.</p>
+    <p>Search by topic or paste a YouTube link. You can also upload a text-based PDF or combine sources in the same session.</p>
+    <p>Choose Study Notes to create a study set. Review each topic, practise the flashcards, then take the quiz. Progress is saved per source in the session.</p>
     <p>Open History to resume an earlier session. Use Export in a conversation to download a copy.</p>
     <div class="shortcut"><span>Focus search or chat</span><kbd>Ctrl / ⌘ + K</kbd></div>
     <div class="shortcut"><span>Send a message</span><kbd>Enter</kbd></div>

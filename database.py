@@ -7,6 +7,7 @@ import os
 from datetime import datetime
 from typing import Optional, List, Dict
 from pymongo import MongoClient, ReturnDocument
+from pymongo.errors import DuplicateKeyError
 from bson.objectid import ObjectId
 from dotenv import load_dotenv
 
@@ -23,6 +24,25 @@ sessions_col = db['chat_sessions']
 messages_col = db['messages']
 bookmarks_col = db['bookmarks']
 notes_col = db['notes']
+study_sets_col = db['study_sets']
+
+
+def create_study_once(key: str, data: dict) -> dict:
+    try:
+        return study_sets_col.find_one_and_update(
+            {"_id": key}, {"$setOnInsert": data}, upsert=True,
+            return_document=ReturnDocument.AFTER,
+        )
+    except DuplicateKeyError:
+        return study_sets_col.find_one({"_id": key})
+
+
+def save_study_progress(key: str, revision: str, new_revision: str, progress: dict) -> Optional[dict]:
+    return study_sets_col.find_one_and_update(
+        {"_id": key, "revision": revision},
+        {"$set": {"progress": progress, "revision": new_revision}},
+        return_document=ReturnDocument.AFTER,
+    )
 
 def _doc_to_dict(doc: dict) -> Optional[dict]:
     """Helper to convert ObjectId to string id"""
@@ -91,16 +111,17 @@ def get_session(session_id: str) -> Optional[Dict]:
     except:
         return None
 
-def get_all_sessions() -> List[Dict]:
+def get_all_sessions(include_messages=False) -> List[Dict]:
     pipeline = [
         {"$lookup": {"from": "messages", "localField": "_id", "foreignField": "session_id", "as": "msgs"}},
         {"$addFields": {
             "message_count": {"$size": "$msgs"},
             "video_count": {"$size": {"$ifNull": ["$video_ids", []]}}
         }},
-        {"$project": {"msgs": 0}},
         {"$sort": {"updated_at": -1}}
     ]
+    if not include_messages:
+        pipeline.append({"$project": {"msgs": 0}})
     docs = list(sessions_col.aggregate(pipeline))
     return [_doc_to_dict(doc) for doc in docs]
 
@@ -116,6 +137,7 @@ def delete_session(session_id: str):
     messages_col.delete_many({"session_id": sid})
     bookmarks_col.delete_many({"session_id": sid})
     notes_col.delete_many({"session_id": sid})
+    study_sets_col.delete_many({"session_id": session_id})
 
 def add_video_to_session(session_id: str, video_db_id: str):
     vid = ObjectId(video_db_id)
@@ -143,11 +165,12 @@ def remove_video_from_session(session_id: str, video_db_id: str):
         }
     )
 
-def save_message(session_id: str, role: str, content: str, video_id: str = None) -> str:
+def save_message(session_id: str, role: str, content: str, video_id: str = None, sources=None) -> str:
     now = datetime.now()
     doc = {
         "session_id": ObjectId(session_id),
         "role": role,
+        "sources": sources or [],
         "content": content,
         "video_id": ObjectId(video_id) if video_id else None,
         "created_at": now

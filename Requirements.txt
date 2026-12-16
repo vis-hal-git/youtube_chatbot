@@ -11,3 +11,5 @@ uvicorn
 pydantic
 pymongo
 yt-dlp
+pypdf>=6.10.0
+python-multipart>=0.0.20

@@ -28,16 +28,6 @@ const API_BASE = '/api'; // Change to your FastAPI base URL
 
 const API = {
   /**
-   * POST /api/session
-   * Create a new chat session
-   */
-  async createSession() {
-    const response = await fetch(`${API_BASE}/session`, { method: 'POST' });
-    if (!response.ok) throw new Error('Unable to create a session.');
-    return response.json();
-  },
-
-  /**
    * POST /api/session/{id}/save
    * Persist current session to database
    */
@@ -68,7 +58,7 @@ const API = {
 
   /**
    * POST /api/video
-   * Add a YouTube video and process it (transcript extraction, FAISS indexing)
+   * Import a YouTube video with its captions.
    * @param {string} url - YouTube URL
    */
   async addVideo(url) {
@@ -77,7 +67,11 @@ const API = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ url, session_id: State.currentSession.id })
     });
-    if (!res.ok) throw new Error("Failed to add video");
+    if (!res.ok) {
+      const data = await res.json();
+      throw new Error(res.status === 422 && typeof data.detail === 'string'
+        ? data.detail : 'Could not add this video. Check the link and try again.');
+    }
     return await res.json();
   },
 
@@ -106,7 +100,10 @@ const API = {
         session_id: State.currentSession.id,
       })
     });
-    if(!res.ok) throw new Error("Failed to get chat response");
+    if (!res.ok) {
+      const data = await res.json();
+      throw new Error(typeof data.detail === 'string' ? data.detail : 'Unable to generate an answer.');
+    }
     return await res.json();
   },
 
@@ -193,6 +190,8 @@ const els = {
 /* ═══════════════════════════════════════════════════════════
    NAVIGATION / VIEW MANAGEMENT
 ═══════════════════════════════════════════════════════════ */
+const studyMode = createStudyMode();
+
 function showDiscovery(discover) {
   $('discover').hidden = !discover;
   $('workspace').hidden = discover;
@@ -255,6 +254,7 @@ function displaySession(session) {
   State.messages.forEach(message => { message.bookmarked = bookmarked.has(message.id); });
   State.activeNote = null;
   State.chatTarget = 'all';
+  studyMode.reset();
 
   els.chatInput.value = '';
   els.noteTitleInput.value = '';
@@ -489,27 +489,81 @@ async function addVideo(url, item) {
     switchView('chat');
     return;
   }
+  await importSource(() => API.addVideo('https://www.youtube.com/watch?v=' + id), item);
+}
+
+$('uploadPdfBtn').addEventListener('click', () => $('pdfUpload').showModal());
+$('pickPdf').addEventListener('click', () => $('pdfFile').click());
+$('pdfFile').addEventListener('change', async event => {
+  const [file] = event.target.files;
+  event.target.value = '';
+  if (!file) return;
+  $('pdfUpload').close();
+  if (sessionBusy()) return;
+  if (file.size > 10 * 1024 * 1024) return toast('Choose a PDF up to 10 MB.', 'warning');
+  await importSource(async () => {
+    const form = new FormData();
+    form.append('file', file);
+    if (State.currentSession.id) form.append('session_id', State.currentSession.id);
+    const response = await fetch('/api/pdf', { method: 'POST', body: form });
+    const data = await response.json();
+    if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Failed to upload PDF.');
+    return data;
+  });
+});
+
+document.addEventListener('click', async event => {
+  const button = event.target.closest('button[data-pdf]');
+  if (!button) return;
+  const session = State.currentSession.id;
+  try {
+    const response = await fetch('/api/session/' + session + '/pdf/' + encodeURIComponent(button.dataset.pdf));
+    if (!response.ok) throw new Error();
+    const data = await response.json();
+    if (session !== State.currentSession.id) return;
+    $('pdfTitle').textContent = data.title;
+    $('pdfPages').innerHTML = Object.entries(data.pages).map(([number, chunks]) =>
+      `<article id="pdf-page-${number}"><h4>Page ${number}</h4><p>${escapeHtml(chunks.join(' '))}</p></article>`
+    ).join('');
+    $('pdfReader').showModal();
+    $('pdfPages').scrollTop = 0;
+    if (button.dataset.page) $('pdf-page-' + button.dataset.page)?.scrollIntoView({block:'start'});
+  } catch {
+    toast('Could not open the PDF text in this session.', 'error');
+  }
+});
+
+async function importSource(load, item) {
   videoImportPending = true;
   els.addVideoBtn.disabled = true;
-  setStatus('Adding video to chat…', 'loading');
+  $('uploadPdfBtn').disabled = true;
+  setStatus('Adding source…', 'loading');
   try {
-    if (!State.currentSession.id) State.currentSession = await API.createSession();
-    const video = await API.addVideo('https://www.youtube.com/watch?v=' + id);
+    const video = await load();
+    if (State.videos.some(source => source.id === video.id)) {
+      toast('This source is already in your session.', 'info');
+      switchView('chat');
+      return;
+    }
+    if (video.sessionId) State.currentSession.id = video.sessionId;
     if (item && video.title.startsWith('YouTube Video (')) video.title = item.title;
     if (!video.channel && item) video.channel = item.channel;
     State.videos.push(video);
+    State.chatTarget = "all";
     if (video.sessionName) State.currentSession.name = video.sessionName;
     if (State.videos.length === 1) State.currentSession.name = video.title;
     updateSessionLabel();
+    studyMode.reset(video.id);
     renderVideoList();
     if (!State.messages.length) renderChatMessages();
     if (isLink(els.videoUrlInput.value.trim())) clearSearch();
     switchView('chat');
     els.chatInput.focus();
-  } catch {
-    toast('Could not add this video. Check the link and try again.', 'error');
+  } catch (error) {
+    toast(error.message, 'error');
   } finally {
     videoImportPending = false;
+    $('uploadPdfBtn').disabled = false;
     els.addVideoBtn.disabled = false;
     setStatus('Ready');
   }
@@ -518,33 +572,38 @@ async function addVideo(url, item) {
 async function removeVideo(id) {
   const video = State.videos.find(item => item.id === id);
   if (!video || sessionBusy()) return;
-  if (!await confirm_modal('Remove video?', 'Remove “' + video.title + '” from this session?')) return;
+  if (!await confirm_modal('Remove source?', 'Remove “' + video.title + '” from this session?')) return;
   try {
     await API.removeVideo(id);
     State.videos = State.videos.filter(item => item.id !== id);
     if (State.chatTarget === id) State.chatTarget = 'all';
+    studyMode.reset();
+    if (!State.messages.length) renderChatMessages();
     renderVideoList();
     if (!State.videos.length) showDiscovery(true);
-    toast('Video removed', 'info');
+    toast('Source removed', 'info');
   } catch {
-    toast('Failed to remove video', 'error');
+    toast('Failed to remove source', 'error');
   }
 }
 
 function renderVideoList() {
   els.videoList.innerHTML = State.videos.map(video => `
     <div class="video-item">
-      <img src="https://i.ytimg.com/vi/${encodeURIComponent(video.videoId)}/mqdefault.jpg" alt="" />
+      ${video.kind === 'pdf' ? '<span class="pdf-icon">PDF</span>' :
+        `<img src="https://i.ytimg.com/vi/${encodeURIComponent(video.videoId)}/mqdefault.jpg" alt="" />`}
       <div class="video-info">
-        <a class="video-title" target="_blank" rel="noopener"
-           href="https://www.youtube.com/watch?v=${encodeURIComponent(video.videoId)}">${escapeHtml(video.title)}</a>
+        ${video.kind === 'pdf' ?
+          `<button class="video-title" data-pdf="${escapeHtml(video.videoId)}">${escapeHtml(video.title)}</button>` :
+          `<a class="video-title" target="_blank" rel="noopener"
+             href="https://www.youtube.com/watch?v=${encodeURIComponent(video.videoId)}">${escapeHtml(video.title)}</a>`}
         <div class="video-meta">${escapeHtml(video.channel || '')}</div>
       </div>
       <button class="icon-btn video-remove-btn" data-id="${escapeHtml(video.id)}" aria-label="Remove ${escapeHtml(video.title)}">
         <i class="icon-x"></i>
       </button>
-    </div>`).join('') || '<p class="empty">Add a video to continue chatting.</p>';
-  els.chatTarget.replaceChildren(new Option('All videos', 'all'),
+    </div>`).join('') || '<p class="empty">Add a source to continue chatting.</p>';
+  els.chatTarget.replaceChildren(new Option('All sources', 'all'),
     ...State.videos.map(video => new Option(video.title, video.id)));
   els.chatTarget.value = State.chatTarget;
   syncVideoSelects();
@@ -557,6 +616,7 @@ els.videoList.addEventListener('click', event => {
 
 els.chatTarget.addEventListener('change', () => {
   State.chatTarget = els.chatTarget.value;
+  if (State.chatTarget !== 'all') studyMode.reset(State.chatTarget);
 });
 
 function renderChatMessages() {
@@ -571,17 +631,19 @@ function renderChatMessages() {
       <div class="welcome-icon"><i class="icon-sparkles"></i></div>
       <h2>What would you like to know?</h2>
       <div class="welcome-suggestions">
-        <button class="suggestion-chip" data-prompt="Summarize the main ideas in the selected videos.">
-          <i class="icon-list"></i> Summarize videos
+        <button class="suggestion-chip" data-prompt="Summarize the main ideas in the selected sources.">
+          <i class="icon-list"></i> Summarize
         </button>
         <button class="suggestion-chip" data-prompt="What are the key topics covered?">
           <i class="icon-tags"></i> Key topics
         </button>
-        <button class="suggestion-chip" data-prompt="Compare the main ideas across all videos.">
+        <button class="suggestion-chip" id="startStudy"><i class="icon-graduation-cap"></i> Create study set</button>
+        ${State.videos.length > 1 ? `<button class="suggestion-chip" data-prompt="Compare the main ideas across all sources.">
           <i class="icon-git-compare"></i> Compare ideas
-        </button>
+        </button>` : ''}
       </div>`;
     container.appendChild(welcome);
+    $('startStudy').addEventListener('click', () => studyMode.open('notes'));
     attachSuggestionChips();
     return;
   }
@@ -607,11 +669,14 @@ function renderMessageHTML(msg) {
         <div class="message-meta">
           <span class="message-sender">${isUser ? 'You' : 'VidMind AI'}</span>
           <span class="message-time">${time}</span>
-          ${videoTag ? `<span class="message-video-tag"><i class="icon-youtube"></i> ${escapeHtml(videoTag)}</span>` : ''}
+          ${videoTag ? `<span class="message-video-tag"><i class="icon-book-open"></i> ${escapeHtml(videoTag)}</span>` : ''}
         </div>
         <div class="message-bubble">
           ${isUser ? `<p>${escapeHtml(msg.content)}</p>` : msg.content}
         </div>
+        ${msg.sources?.length ? `<div class="source-links">${msg.sources.map(source =>
+          videoSourceLink(source.videoId, source.start, source.title, source.page)
+        ).join('')}</div>` : ''}
         ${!isUser ? `
           <div class="message-actions">
             <button class="msg-action-btn bookmark-btn ${msg.bookmarked ? 'bookmarked' : ''}" data-id="${msg.id}">
@@ -641,7 +706,7 @@ function appendMessage(msg) {
 }
 
 function attachSuggestionChips() {
-  document.querySelectorAll('.suggestion-chip').forEach(chip => {
+  document.querySelectorAll('.suggestion-chip[data-prompt]').forEach(chip => {
     chip.addEventListener('click', () => {
       els.chatInput.value = chip.dataset.prompt;
       els.chatInput.focus();
@@ -707,7 +772,7 @@ async function sendMessage() {
   if (!text || sessionBusy()) return;
 
   if (State.videos.length === 0) {
-    toast('Add at least one YouTube video before chatting', 'warning');
+    toast('Add at least one source before chatting', 'warning');
     return;
   }
 
@@ -738,7 +803,7 @@ async function sendMessage() {
     State.messages.push(aiMsg);
     appendMessage(aiMsg);
   } catch (err) {
-    toast('Failed to get a response. Check your connection.', 'error');
+    toast(err.message, 'error');
   } finally {
     els.typingIndicator.hidden = true;
     State.isLoading = false;
@@ -779,7 +844,7 @@ function renderBookmarks() {
           </button>
         </div>
         ${bk.note ? `<div class="bookmark-note">${escapeHtml(bk.note)}</div>` : ''}
-        ${video ? `<span class="bookmark-video-tag"><i class="icon-youtube"></i> ${escapeHtml(video.title.substring(0, 30))}</span>` : ''}
+        ${video ? `<span class="bookmark-video-tag"><i class="icon-book-open"></i> ${escapeHtml(video.title.substring(0, 30))}</span>` : ''}
         <div class="bookmark-time">${formatDate(bk.createdAt)}</div>
       </div>
     `;
@@ -1046,7 +1111,7 @@ function syncVideoSelects() {
   const options = `<option value="">— None —</option>` +
     State.videos.map(v => `<option value="${v.id}">${escapeHtml(v.title)}</option>`).join('');
   els.bookmarkVideo.innerHTML = options;
-  els.noteVideoSelect.innerHTML = `<option value="">— No video linked —</option>` +
+  els.noteVideoSelect.innerHTML = `<option value="">— No source linked —</option>` +
     State.videos.map(v => `<option value="${v.id}">${escapeHtml(v.title)}</option>`).join('');
 }
 
@@ -1149,8 +1214,12 @@ function init() {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k' && !document.querySelector('dialog[open]')) {
       event.preventDefault();
       if (State.currentView !== 'chat') switchView('chat');
-      if ($('discover').hidden) els.chatInput.focus();
-      else els.videoUrlInput.focus();
+      if ($('discover').hidden) {
+        studyMode.open('chat');
+        els.chatInput.focus();
+      } else {
+        els.videoUrlInput.focus();
+      }
     }
   });
 }
