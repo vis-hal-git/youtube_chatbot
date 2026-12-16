@@ -9,6 +9,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from youtube_transcript_api import YouTubeTranscriptApi
 from langchain_text_splitters import RecursiveCharacterTextSplitter
@@ -28,6 +29,7 @@ OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 WEB_ROOT = Path(__file__).resolve().parent
 
 app = FastAPI(title="VidMind FastAPI Backend")
+app.mount("/assets", StaticFiles(directory=WEB_ROOT / "assets"), name="assets")
 
 # InMemory Cache for Vector Stores to avoid rebuilding FAISS indexes
 vector_stores_cache: Dict[str, FAISS] = {}

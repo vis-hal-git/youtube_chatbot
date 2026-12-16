@@ -1,7 +1,6 @@
 /**
  * VidMind — app.js
  * Single-Page Application logic for the YouTube Video Chatbot frontend.
- * All API calls are clearly marked and structured for easy backend wiring.
  */
 
 'use strict';
@@ -23,7 +22,7 @@ const State = {
 };
 
 /* ═══════════════════════════════════════════════════════════
-   API LAYER — Wire these to your FastAPI backend
+   API LAYER
 ═══════════════════════════════════════════════════════════ */
 const API_BASE = '/api'; // Change to your FastAPI base URL
 
@@ -33,7 +32,9 @@ const API = {
    * Create a new chat session
    */
   async createSession() {
-    return await fetch(`${API_BASE}/session`, { method: 'POST' }).then(r => r.json());
+    const response = await fetch(`${API_BASE}/session`, { method: 'POST' });
+    if (!response.ok) throw new Error('Unable to create a session.');
+    return response.json();
   },
 
   /**
@@ -41,7 +42,8 @@ const API = {
    * Persist current session to database
    */
   async saveSession(sessionId) {
-    return await fetch(`${API_BASE}/session/${sessionId}/save`, { method: 'POST' }).then(r => r.json());
+    const response = await fetch(`${API_BASE}/session/${sessionId}/save`, { method: 'POST' });
+    if (!response.ok) throw new Error('Unable to save session.');
   },
 
   /**
@@ -84,7 +86,8 @@ const API = {
    * Remove a video from the current session
    */
   async removeVideo(videoId) {
-    return await fetch(`${API_BASE}/video/${videoId}?session_id=${State.currentSession.id}`, { method: 'DELETE' }).then(r => r.json());
+    const response = await fetch(`${API_BASE}/video/${videoId}?session_id=${State.currentSession.id}`, { method: 'DELETE' });
+    if (!response.ok) throw new Error('Unable to remove video.');
   },
 
   /**
@@ -112,27 +115,24 @@ const API = {
    * Fetch past sessions for the History view
    */
   async getSessionHistory() {
-    return await fetch(`${API_BASE}/sessions/history`).then(r => r.json());
+    const response = await fetch(`${API_BASE}/sessions/history`);
+    if (!response.ok) throw new Error('Could not load history.');
+    return response.json();
   },
 
-  /**
-   * GET /api/search?q=query
-   * Search across all session messages
-   */
-  async searchHistory(query) {
-    return await fetch(`${API_BASE}/search?q=${encodeURIComponent(query)}`).then(r => r.json());
-  },
 
   /**
    * POST /api/export
    * Export chat data in specified format
    */
   async exportChat(format) {
-    return await fetch(`${API_BASE}/export`, {
+    const response = await fetch(`${API_BASE}/export`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ format, session_id: State.currentSession.id })
-    }).then(r => r.blob());
+    });
+    if (!response.ok) throw new Error('Could not export chat.');
+    return response.blob();
   },
 };
 
@@ -143,10 +143,6 @@ const $ = id => document.getElementById(id);
 const $$ = sel => document.querySelectorAll(sel);
 
 const els = {
-  // Sidebar
-  sidebar:           $('sidebar'),
-  sidebarToggle:     $('sidebarToggle'),
-  sessionSelect:     $('sessionSelect'),
   newSessionBtn:     $('newSessionBtn'),
   saveSessionBtn:    $('saveSessionBtn'),
   videoUrlInput:     $('videoUrlInput'),
@@ -154,9 +150,8 @@ const els = {
   youtubeSearchForm: $('youtubeSearchForm'),
   youtubeSearchStatus: $('youtubeSearchStatus'),
   youtubeSearchResults: $('youtubeSearchResults'),
-  loadingBar:        $('loadingBar'),
   videoList:         $('videoList'),
-  chatTargetGroup:   $('chatTargetGroup'),
+  chatTarget:        $('chatTarget'),
   statusText:        $('statusText'),
   // Nav
   navTabs:           $('navTabs'),
@@ -164,12 +159,9 @@ const els = {
   bookmarkBadge:     $('bookmarkBadge'),
   // Chat
   chatMessages:      $('chatMessages'),
-  chatWelcome:       $('chatWelcome'),
   chatInput:         $('chatInput'),
   sendBtn:           $('sendBtn'),
   typingIndicator:   $('typingIndicator'),
-  inputContextPill:  $('inputContextPill'),
-  inputContextLabel: $('inputContextLabel'),
   // Bookmarks
   bookmarksList:     $('bookmarksList'),
   bookmarkTitle:     $('bookmarkTitle'),
@@ -194,8 +186,6 @@ const els = {
   modalOverlay:      $('modalOverlay'),
   modalTitle:        $('modalTitle'),
   modalBody:         $('modalBody'),
-  modalConfirm:      $('modalConfirm'),
-  modalCancel:       $('modalCancel'),
   // Toast
   toastContainer:    $('toastContainer'),
 };
@@ -203,324 +193,372 @@ const els = {
 /* ═══════════════════════════════════════════════════════════
    NAVIGATION / VIEW MANAGEMENT
 ═══════════════════════════════════════════════════════════ */
-function switchView(view) {
-  State.currentView = view;
-  $$('.nav-tab').forEach(t => t.classList.toggle('active', t.dataset.view === view));
-  $$('.view').forEach(v => v.classList.toggle('active', v.id === `view${capitalize(view)}`));
-
-  if (view === 'history') renderHistorySessions();
+function showDiscovery(discover) {
+  $('discover').hidden = !discover;
+  $('workspace').hidden = discover;
+  $('backToChat').hidden = !State.videos.length && !State.messages.length;
 }
 
-els.navTabs.addEventListener('click', e => {
-  const tab = e.target.closest('.nav-tab');
+function switchView(view) {
+  State.currentView = view;
+  $$('.nav-tab').forEach(tab => {
+    const active = tab.dataset.view === view;
+    tab.classList.toggle('active', active);
+    if (active) tab.setAttribute('aria-current', 'page');
+    else tab.removeAttribute('aria-current');
+  });
+  $$('.view').forEach(panel => panel.classList.toggle('active', panel.id === 'view' + capitalize(view)));
+  if (view === 'chat') showDiscovery(!State.videos.length && !State.messages.length);
+  if (view === 'history') renderHistorySessions();
+  if (view === 'bookmarks') renderBookmarks();
+  window.scrollTo(0, 0);
+}
+
+els.navTabs.addEventListener('click', event => {
+  const tab = event.target.closest('.nav-tab');
   if (tab) switchView(tab.dataset.view);
 });
 
-/* ═══════════════════════════════════════════════════════════
-   SIDEBAR TOGGLE
-═══════════════════════════════════════════════════════════ */
-els.sidebarToggle.addEventListener('click', () => {
-  const isMobile = window.innerWidth <= 700;
-  if (isMobile) {
-    els.sidebar.classList.toggle('mobile-open');
-  } else {
-    els.sidebar.classList.toggle('collapsed');
-  }
+$('brand').addEventListener('click', () => {
+  switchView('chat');
+  showDiscovery(true);
+});
+$('helpBtn').addEventListener('click', () => $('helpDialog').showModal());
+$('backToChat').addEventListener('click', () => switchView('chat'));
+$('addSource').addEventListener('click', () => {
+  showDiscovery(true);
+  window.scrollTo(0, 0);
+  els.videoUrlInput.focus();
 });
 
-/* ═══════════════════════════════════════════════════════════
-   SESSION MANAGEMENT
-═══════════════════════════════════════════════════════════ */
-els.newSessionBtn.addEventListener('click', async () => {
-  if (State.messages.length > 0) {
-    const confirmed = await confirm_modal(
-      'Start New Session',
-      'Starting a new session will clear the current chat. Unsaved messages will be lost.'
-    );
-    if (!confirmed) return;
+function sessionBusy() {
+  if (!videoImportPending && !State.isLoading && !loadingSession) return false;
+  toast('Wait for the current request to finish.', 'info');
+  return true;
+}
+
+// Sessions start locally. The first video import creates a database session.
+let loadingSession = false;
+const sessionDrafts = new Map();
+
+function displaySession(session) {
+  if (State.currentSession.id) {
+    sessionDrafts.set(State.currentSession.id, { bookmarks: State.bookmarks, notes: State.notes });
   }
-  const session = await API.createSession();
-  State.currentSession = session;
-  State.messages = [];
-  State.videos = [];
+  const drafts = sessionDrafts.get(session.id);
+  State.currentSession = { id: session.id, name: session.name };
+  State.videos = session.videos || [];
+  State.messages = session.messages || [];
+  State.bookmarks = drafts?.bookmarks ?? session.bookmarks ?? [];
+  State.notes = drafts?.notes ?? session.notes ?? [];
+  const bookmarked = new Set(State.bookmarks.map(bookmark => bookmark.messageId));
+  State.messages.forEach(message => { message.bookmarked = bookmarked.has(message.id); });
+  State.activeNote = null;
   State.chatTarget = 'all';
+
+  els.chatInput.value = '';
+  els.noteTitleInput.value = '';
+  els.noteEditorBody.replaceChildren();
+  els.bookmarkTitle.value = '';
+  els.bookmarkNote.value = '';
+  autoResizeTextarea(els.chatInput);
+  clearSearch();
+  updateSessionLabel();
   renderVideoList();
   renderChatMessages();
-  updateSessionLabel();
+  renderBookmarks();
+  updateBookmarkBadge();
+  renderNotesList();
+  if (State.notes.length) loadNoteInEditor(State.notes[0].id);
+  switchView('chat');
+}
+
+els.newSessionBtn.addEventListener('click', async () => {
+  if (sessionBusy()) return;
+  if (State.messages.length || State.videos.length || State.notes.length || State.bookmarks.length) {
+    const confirmed = await confirm_modal('Start a new session?', 'This clears the current workspace. You can reopen saved conversations from History.');
+    if (!confirmed) return;
+  }
+  displaySession({ id: null, name: 'New session' });
+  els.videoUrlInput.focus();
   toast('New session started', 'success');
 });
 
 els.saveSessionBtn.addEventListener('click', async () => {
-  setStatus('Saving…', 'loading');
-  await API.saveSession(State.currentSession.id);
-  setStatus('Saved', 'success');
-  toast('Session saved successfully', 'success');
-  setTimeout(() => setStatus('Ready'), 2000);
-});
-
-els.sessionSelect.addEventListener('change', async e => {
-  const id = e.target.value;
-  if (!id) return;
-  const session = await API.loadSession(id);
-  if (session) {
-    State.currentSession = session;
-    State.messages = session.messages || [];
-    State.videos = session.videos || [];
-    State.bookmarks = session.bookmarks || [];
-    State.notes = session.notes || [];
-    State.chatTarget = 'all';
-
-    updateSessionLabel(session.name);
-    renderVideoList();
-    renderChatMessages();
-    renderBookmarks();
-    renderNotesList();
-    syncVideoSelects();
-    updateBookmarkBadge();
-    updateInputContext();
-    
-    toast(`Loaded: ${session.name}`, 'info');
+  if (sessionBusy()) return;
+  try {
+    await API.saveSession(State.currentSession.id);
+    toast('Session saved', 'success');
+  } catch {
+    toast('Failed to save session', 'error');
   }
-  e.target.value = '';
 });
 
-function updateSessionLabel(name) {
-  const label = els.activeSessionLabel.querySelector('span');
-  if (label) label.textContent = name || State.currentSession.name || 'New Session';
+async function resumeSession(id) {
+  if (sessionBusy()) return;
+  loadingSession = true;
+  setStatus('Opening session…', 'loading');
+  try {
+    const session = await API.loadSession(id);
+    if (!session) throw new Error('Missing session');
+    displaySession(session);
+  } catch {
+    toast('Failed to load session', 'error');
+  } finally {
+    loadingSession = false;
+    setStatus('Ready');
+  }
 }
 
-/* ═══════════════════════════════════════════════════════════
-   VIDEO MANAGEMENT
-═══════════════════════════════════════════════════════════ */
+function updateSessionLabel() {
+  els.activeSessionLabel.textContent = State.currentSession.name?.replace(/^Session: /, '') || 'New session';
+}
+
+// Video discovery
+const featuredVideos = [
+  ['GfO-3Oir-qM', 'Our Planet | One Planet', 'Netflix', '49:28'],
+  ['aircAruvnKk', 'But what is a neural network?', '3Blue1Brown', '18:40'],
+  ['arj7oStGLkU', 'Inside the Mind of a Master Procrastinator', 'TED', '14:04'],
+  ['WPPPFqsECz0', 'An Antidote to Dissatisfaction', 'Kurzgesagt – In a Nutshell', '10:01'],
+  ['uD4izuDMUQA', 'Timelapse of the Future: A Journey to the End of Time', 'melodysheep', '29:21'],
+  ['5sLYAQS9sWQ', 'How Large Language Models Work', 'IBM Technology', '5:34'],
+  ['1AElONvi9WQ', "Why Blue Whales Don’t Get Cancer", 'Kurzgesagt – In a Nutshell', '7:07'],
+  ['5MgBikgcWnY', 'The first 20 hours — how to learn anything', 'TEDx Talks', '19:27'],
+].map(([videoId, title, channel, duration]) => ({
+  videoId, title, channel, duration,
+  url: 'https://www.youtube.com/watch?v=' + videoId,
+  thumb: 'https://i.ytimg.com/vi/' + videoId + '/mqdefault.jpg',
+}));
+
+let featuredIndex = 0;
+let searchVersion = 0;
 let videoImportPending = false;
 
-async function addVideo(url) {
-  if (videoImportPending) {
-    toast('Wait for the current video to finish loading.', 'info');
-    return;
-  }
-  videoImportPending = true;
-  try {
-    await importVideo(url);
-  } finally {
-    videoImportPending = false;
-  }
+function renderFeatured() {
+  const videos = featuredVideos.slice(featuredIndex).concat(featuredVideos.slice(0, featuredIndex));
+  els.youtubeSearchResults.replaceChildren(...videos.slice(0, 4).map(createYouTubeResult));
 }
 
-async function importVideo(url) {
-  if (!url || (!url.includes('youtube.com') && !url.includes('youtu.be'))) {
-    toast('Please enter a valid YouTube URL', 'error');
-    return;
-  }
-  
-  if (!url.startsWith('http://') && !url.startsWith('https://')) {
-    url = 'https://' + url;
-  }
-  
-  if (!State.currentSession || !State.currentSession.id) {
-    setStatus('Initializing session…', 'loading');
-    try {
-      State.currentSession = await API.createSession();
-    } catch (e) {
-      toast('Failed to create session', 'error');
-      setStatus('Error', 'error');
-      return;
-    }
-  }
-
-  if (State.videos.find(v => v.url === url)) {
-    toast('This video is already loaded', 'warning');
-    return;
-  }
-
-  els.loadingBar.classList.remove('hidden');
-  els.addVideoBtn.classList.add('loading');
-  setStatus('Processing video…', 'loading');
-
-  try {
-    const video = await API.addVideo(url);
-    State.videos.push(video);
-    if (video.sessionId && State.currentSession.id !== video.sessionId) {
-      State.currentSession.id = video.sessionId;
-    }
-    if (video.sessionName) {
-      State.currentSession.name = video.sessionName;
-      updateSessionLabel(video.sessionName);
-    }
-    renderVideoList();
-    syncVideoSelects();
-    els.videoUrlInput.value = '';
-    toast(`Video added: ${video.title}`, 'success');
-    setStatus('Ready');
-  } catch (err) {
-    toast('Failed to add video. Check the URL and try again.', 'error');
-    setStatus('Error', 'error');
-    setTimeout(() => setStatus('Ready'), 3000);
-  } finally {
-    els.loadingBar.classList.add('hidden');
-    els.addVideoBtn.classList.remove('loading');
-  }
+function moveCarousel(direction) {
+  const step = window.matchMedia('(max-width: 760px)').matches ? 2 : 4;
+  featuredIndex = (featuredIndex + direction * step + featuredVideos.length) % featuredVideos.length;
+  renderFeatured();
 }
 
-els.addVideoBtn.addEventListener('click', () => addVideo(els.videoUrlInput.value.trim()));
-els.videoUrlInput.addEventListener('keydown', e => {
-  if (e.key === 'Enter') addVideo(els.videoUrlInput.value.trim());
+$('prevVideos').addEventListener('click', () => moveCarousel(-1));
+$('nextVideos').addEventListener('click', () => moveCarousel(1));
+
+function setFiltersOpen(open) {
+  $('filterBtn').setAttribute('aria-expanded', String(open));
+  $('searchFilters').hidden = !open;
+}
+
+$('filterBtn').addEventListener('click', () => setFiltersOpen($('searchFilters').hidden));
+els.youtubeSearchForm.elements.captions.addEventListener('change', event => {
+  $('filterBtn').classList.toggle('selected', event.target.checked);
+  setFiltersOpen(false);
+  els.videoUrlInput.focus();
+});
+document.addEventListener('click', event => {
+  if (!event.target.closest('#filterBtn, #searchFilters')) setFiltersOpen(false);
+  if (!event.target.closest('#exportMenu')) $('exportMenu').open = false;
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape') {
+    setFiltersOpen(false);
+    $('exportMenu').open = false;
+  }
 });
 
+function isLink(query) {
+  return /^(?:https?:\/\/)?(?:www\.|m\.|music\.)?(?:youtube\.com|youtu\.be)\//i.test(query);
+}
+
+function updateSearchAction() {
+  const link = isLink(els.videoUrlInput.value.trim());
+  els.addVideoBtn.querySelector('span').textContent = link ? 'Add video' : 'Search';
+  els.addVideoBtn.querySelector('i').className = link ? 'icon-plus' : 'icon-search';
+  $('filterBtn').hidden = link;
+  if (link) setFiltersOpen(false);
+}
+
+function clearSearch() {
+  searchVersion++;
+  els.youtubeSearchForm.removeAttribute('aria-busy');
+  els.videoUrlInput.value = '';
+  updateSearchAction();
+  $('clearSearch').hidden = true;
+  $('carouselActions').hidden = false;
+  $('shelfTitle').textContent = 'Explore videos';
+  els.youtubeSearchStatus.textContent = '';
+  renderFeatured();
+}
+
+$('clearSearch').addEventListener('click', () => {
+  clearSearch();
+  els.videoUrlInput.focus();
+});
+els.videoUrlInput.addEventListener('input', updateSearchAction);
 els.youtubeSearchForm.addEventListener('submit', async event => {
   event.preventDefault();
-  const form = els.youtubeSearchForm;
-  const submit = form.querySelector('button[type="submit"]');
-  if (submit.disabled) return;
-
-  const fields = new FormData(form);
-  const query = fields.get('q').trim();
+  const query = els.videoUrlInput.value.trim();
   if (!query) return;
-
-  const results = els.youtubeSearchResults;
-  const status = els.youtubeSearchStatus;
-  results.replaceChildren();
-  results.hidden = true;
-  status.textContent = 'Searching YouTube…';
-  submit.disabled = true;
+  setFiltersOpen(false);
+  if (isLink(query)) {
+    await addVideo(query);
+    return;
+  }
+  if (query.length > 120) {
+    toast('Use a search of 120 characters or fewer.', 'warning');
+    return;
+  }
+  if (els.youtubeSearchForm.getAttribute('aria-busy') === 'true') return;
+  const version = ++searchVersion;
+  $('carouselActions').hidden = true;
+  $('clearSearch').hidden = false;
+  $('shelfTitle').textContent = 'Search results';
+  els.youtubeSearchForm.setAttribute('aria-busy', 'true');
+  els.youtubeSearchResults.replaceChildren();
+  els.youtubeSearchStatus.textContent = 'Searching YouTube…';
   try {
-    const videos = await API.searchYouTube(query, fields.has('captions'));
-    status.textContent = videos.length
-      ? `${videos.length} ${videos.length === 1 ? 'video' : 'videos'} found.`
-      : 'No videos found. Try a different search.';
-    results.replaceChildren(...videos.map(createYouTubeResult));
-    results.hidden = videos.length === 0;
+    const videos = await API.searchYouTube(query, els.youtubeSearchForm.elements.captions.checked);
+    if (version !== searchVersion) return;
+    els.youtubeSearchStatus.textContent = videos.length ? '' : 'No videos found. Try a different search.';
+    els.youtubeSearchResults.replaceChildren(...videos.map(createYouTubeResult));
   } catch (error) {
-    status.textContent = error.message || 'YouTube search failed.';
+    if (version === searchVersion) els.youtubeSearchStatus.textContent = error.message;
   } finally {
-    submit.disabled = false;
+    if (version === searchVersion) els.youtubeSearchForm.removeAttribute('aria-busy');
   }
 });
 
 function createYouTubeResult(video) {
   const item = document.createElement('li');
+  item.className = 'video-card';
+  const add = document.createElement('button');
+  add.className = 'video-cover';
+  add.setAttribute('aria-label', 'Add to chat: ' + video.title);
+  const frame = document.createElement('span');
+  frame.className = 'cover-image';
   const thumbnail = document.createElement('img');
   thumbnail.src = video.thumb;
   thumbnail.alt = '';
-  thumbnail.loading = 'lazy';
-
-  const details = document.createElement('div');
-  const title = document.createElement('a');
-  title.href = video.url;
-  title.target = '_blank';
-  title.rel = 'noopener';
+  thumbnail.addEventListener('error', () => thumbnail.remove());
+  frame.append(thumbnail);
+  if (video.duration) {
+    const duration = document.createElement('span');
+    duration.className = 'duration';
+    duration.textContent = video.duration;
+    frame.append(duration);
+  }
+  const overlay = document.createElement('span');
+  overlay.className = 'cover-action';
+  overlay.innerHTML = '<i class="icon-message-circle-plus"></i> Add to chat';
+  frame.append(overlay);
+  const title = document.createElement('span');
+  title.className = 'cover-title';
   title.textContent = video.title;
-  const channel = document.createElement('span');
-  channel.textContent = video.channel;
-
-  const add = document.createElement('button');
-  add.type = 'button';
-  add.textContent = 'Add to chat';
-  add.setAttribute('aria-label', `Add to chat: ${video.title}`);
-  add.addEventListener('click', async () => {
-    if (State.videos.some(loaded => loaded.videoId === video.videoId)) {
-      toast('This video is already loaded', 'warning');
-      return;
-    }
-    add.disabled = true;
-    try {
-      await addVideo(video.url);
-    } finally {
-      add.disabled = false;
-    }
-  });
-  details.append(title, channel, add);
-  item.append(thumbnail, details);
+  add.append(frame, title);
+  add.addEventListener('click', () => addVideo(video.url, video));
+  const channel = document.createElement('a');
+  channel.className = 'channel';
+  channel.href = video.url;
+  channel.target = '_blank';
+  channel.rel = 'noopener';
+  channel.title = 'Watch on YouTube';
+  channel.textContent = video.channel || 'YouTube';
+  const icon = document.createElement('i');
+  icon.className = 'icon-arrow-up-right';
+  channel.append(icon);
+  item.append(add, channel);
   return item;
 }
 
+async function addVideo(url, item) {
+  if (sessionBusy()) return;
+  if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
+  const parsed = new URL(url);
+  const id = parsed.hostname.endsWith('youtu.be') ? parsed.pathname.slice(1)
+    : parsed.searchParams.get('v') || parsed.pathname.split('/')[2];
+  if (!/^[\w-]{11}$/.test(id || '')) {
+    toast('Paste a link to a YouTube video.', 'warning');
+    return;
+  }
+  if (State.videos.some(video => video.videoId === id)) {
+    toast('This video is already in your chat.', 'info');
+    switchView('chat');
+    return;
+  }
+  videoImportPending = true;
+  els.addVideoBtn.disabled = true;
+  setStatus('Adding video to chat…', 'loading');
+  try {
+    if (!State.currentSession.id) State.currentSession = await API.createSession();
+    const video = await API.addVideo('https://www.youtube.com/watch?v=' + id);
+    if (item && video.title.startsWith('YouTube Video (')) video.title = item.title;
+    if (!video.channel && item) video.channel = item.channel;
+    State.videos.push(video);
+    if (video.sessionName) State.currentSession.name = video.sessionName;
+    if (State.videos.length === 1) State.currentSession.name = video.title;
+    updateSessionLabel();
+    renderVideoList();
+    if (!State.messages.length) renderChatMessages();
+    if (isLink(els.videoUrlInput.value.trim())) clearSearch();
+    switchView('chat');
+    els.chatInput.focus();
+  } catch {
+    toast('Could not add this video. Check the link and try again.', 'error');
+  } finally {
+    videoImportPending = false;
+    els.addVideoBtn.disabled = false;
+    setStatus('Ready');
+  }
+}
+
 async function removeVideo(id) {
-  const video = State.videos.find(v => v.id === id);
-  if (!video) return;
-  const confirmed = await confirm_modal('Remove Video', `Remove "${video.title}" from this session?`);
-  if (!confirmed) return;
-  await API.removeVideo(id);
-  State.videos = State.videos.filter(v => v.id !== id);
-  if (State.chatTarget === id) State.chatTarget = 'all';
-  renderVideoList();
-  syncVideoSelects();
-  toast('Video removed', 'info');
+  const video = State.videos.find(item => item.id === id);
+  if (!video || sessionBusy()) return;
+  if (!await confirm_modal('Remove video?', 'Remove “' + video.title + '” from this session?')) return;
+  try {
+    await API.removeVideo(id);
+    State.videos = State.videos.filter(item => item.id !== id);
+    if (State.chatTarget === id) State.chatTarget = 'all';
+    renderVideoList();
+    if (!State.videos.length) showDiscovery(true);
+    toast('Video removed', 'info');
+  } catch {
+    toast('Failed to remove video', 'error');
+  }
 }
 
 function renderVideoList() {
-  const list = els.videoList;
-  const targetGroup = els.chatTargetGroup;
-
-  if (State.videos.length === 0) {
-    list.innerHTML = `<div style="font-size:0.72rem;color:var(--text-muted);text-align:center;padding:10px 0;">No videos loaded yet</div>`;
-    targetGroup.innerHTML = `<button class="target-btn active" data-target="all"><i class="fa-solid fa-layer-group"></i> All Videos</button>`;
-    return;
-  }
-
-  list.innerHTML = State.videos.map(v => `
-    <div class="video-item ${State.chatTarget === v.id ? 'active' : ''}" data-id="${v.id}">
-      <div class="video-thumb">
-        ${v.thumb
-          ? `<img src="${v.thumb}" alt="" onerror="this.parentElement.innerHTML='<i class=\\"fa-brands fa-youtube\\"></i>'" />`
-          : `<i class="fa-brands fa-youtube"></i>`}
-      </div>
+  els.videoList.innerHTML = State.videos.map(video => `
+    <div class="video-item">
+      <img src="https://i.ytimg.com/vi/${encodeURIComponent(video.videoId)}/mqdefault.jpg" alt="" />
       <div class="video-info">
-        <div class="video-title" title="${escapeHtml(v.title)}">${escapeHtml(v.title)}</div>
-        <div class="video-meta">${v.channel ? escapeHtml(v.channel) : v.videoId.substring(0, 10) + '…'}</div>
+        <a class="video-title" target="_blank" rel="noopener"
+           href="https://www.youtube.com/watch?v=${encodeURIComponent(video.videoId)}">${escapeHtml(video.title)}</a>
+        <div class="video-meta">${escapeHtml(video.channel || '')}</div>
       </div>
-      <button class="video-remove-btn" data-id="${v.id}" title="Remove video">
-        <i class="fa-solid fa-xmark"></i>
+      <button class="icon-btn video-remove-btn" data-id="${escapeHtml(video.id)}" aria-label="Remove ${escapeHtml(video.title)}">
+        <i class="icon-x"></i>
       </button>
-    </div>
-  `).join('');
-
-  // Target selector
-  targetGroup.innerHTML = `
-    <button class="target-btn ${State.chatTarget === 'all' ? 'active' : ''}" data-target="all">
-      <i class="fa-solid fa-layer-group"></i> All
-    </button>
-    ${State.videos.map(v => `
-      <button class="target-btn ${State.chatTarget === v.id ? 'active' : ''}" data-target="${v.id}" title="${escapeHtml(v.title)}">
-        <i class="fa-brands fa-youtube"></i>
-        <span style="max-width:70px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:inline-block;vertical-align:middle">
-          ${escapeHtml(v.title.split(':')[0] || v.title.split(' ')[0])}
-        </span>
-      </button>
-    `).join('')}
-  `;
-
-  // Events for remove buttons
-  list.querySelectorAll('.video-remove-btn').forEach(btn => {
-    btn.addEventListener('click', e => { e.stopPropagation(); removeVideo(btn.dataset.id); });
-  });
-
-  // Target selection
-  targetGroup.querySelectorAll('.target-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      State.chatTarget = btn.dataset.target;
-      renderVideoList(); // re-render to update active states
-      updateInputContext();
-    });
-  });
-
-  updateInputContext();
+    </div>`).join('') || '<p class="empty">Add a video to continue chatting.</p>';
+  els.chatTarget.replaceChildren(new Option('All videos', 'all'),
+    ...State.videos.map(video => new Option(video.title, video.id)));
+  els.chatTarget.value = State.chatTarget;
+  syncVideoSelects();
 }
 
-function updateInputContext() {
-  const label = State.chatTarget === 'all'
-    ? 'All Videos'
-    : State.videos.find(v => v.id === State.chatTarget)?.title?.split(':')[0] ?? 'Video';
-  els.inputContextLabel.textContent = label;
+els.videoList.addEventListener('click', event => {
+  const button = event.target.closest('.video-remove-btn');
+  if (button) removeVideo(button.dataset.id);
+});
 
-  const icon = State.chatTarget === 'all'
-    ? 'fa-layer-group'
-    : 'fa-brands fa-youtube';
-  els.inputContextPill.querySelector('i').className = `fa-solid ${icon}`;
-}
+els.chatTarget.addEventListener('change', () => {
+  State.chatTarget = els.chatTarget.value;
+});
 
-/* ═══════════════════════════════════════════════════════════
-   CHAT
-═══════════════════════════════════════════════════════════ */
 function renderChatMessages() {
   const container = els.chatMessages;
 
@@ -530,18 +568,17 @@ function renderChatMessages() {
     welcome.className = 'chat-welcome';
     welcome.id = 'chatWelcome';
     welcome.innerHTML = `
-      <div class="welcome-icon"><i class="fa-solid fa-satellite-dish"></i></div>
-      <h2 class="welcome-title">Start a Conversation</h2>
-      <p class="welcome-subtitle">Add YouTube videos in the sidebar, then ask anything about their content.</p>
+      <div class="welcome-icon"><i class="icon-sparkles"></i></div>
+      <h2>What would you like to know?</h2>
       <div class="welcome-suggestions">
-        <button class="suggestion-chip" data-prompt="Summarize all loaded videos for me.">
-          <i class="fa-solid fa-list-ul"></i> Summarize videos
+        <button class="suggestion-chip" data-prompt="Summarize the main ideas in the selected videos.">
+          <i class="icon-list"></i> Summarize videos
         </button>
         <button class="suggestion-chip" data-prompt="What are the key topics covered?">
-          <i class="fa-solid fa-tags"></i> Key topics
+          <i class="icon-tags"></i> Key topics
         </button>
         <button class="suggestion-chip" data-prompt="Compare the main ideas across all videos.">
-          <i class="fa-solid fa-code-compare"></i> Compare ideas
+          <i class="icon-git-compare"></i> Compare ideas
         </button>
       </div>`;
     container.appendChild(welcome);
@@ -564,13 +601,13 @@ function renderMessageHTML(msg) {
   return `
     <div class="message ${isUser ? 'user-message' : 'ai-message'}" data-id="${msg.id}">
       <div class="message-avatar">
-        <i class="fa-solid ${isUser ? 'fa-user' : 'fa-brain'}"></i>
+        <i class="icon-${isUser ? 'user' : 'sparkles'}"></i>
       </div>
       <div class="message-body">
         <div class="message-meta">
           <span class="message-sender">${isUser ? 'You' : 'VidMind AI'}</span>
           <span class="message-time">${time}</span>
-          ${videoTag ? `<span class="message-video-tag"><i class="fa-brands fa-youtube"></i> ${escapeHtml(videoTag)}</span>` : ''}
+          ${videoTag ? `<span class="message-video-tag"><i class="icon-youtube"></i> ${escapeHtml(videoTag)}</span>` : ''}
         </div>
         <div class="message-bubble">
           ${isUser ? `<p>${escapeHtml(msg.content)}</p>` : msg.content}
@@ -578,11 +615,11 @@ function renderMessageHTML(msg) {
         ${!isUser ? `
           <div class="message-actions">
             <button class="msg-action-btn bookmark-btn ${msg.bookmarked ? 'bookmarked' : ''}" data-id="${msg.id}">
-              <i class="fa-solid fa-bookmark"></i>
+              <i class="icon-bookmark"></i>
               ${msg.bookmarked ? 'Bookmarked' : 'Bookmark'}
             </button>
             <button class="msg-action-btn copy-btn" data-id="${msg.id}">
-              <i class="fa-solid fa-copy"></i> Copy
+              <i class="icon-copy"></i> Copy
             </button>
           </div>
         ` : ''}
@@ -622,13 +659,15 @@ function attachMessageActionsTo(node) {
     const id = e.currentTarget.dataset.id;
     quickBookmark(id);
   });
-  node.querySelector('.copy-btn')?.addEventListener('click', e => {
+  node.querySelector('.copy-btn')?.addEventListener('click', async e => {
     const id = e.currentTarget.dataset.id;
     const msg = State.messages.find(m => m.id === id);
-    if (msg) {
-      const text = msg.content.replace(/<[^>]+>/g, '');
-      navigator.clipboard.writeText(text);
+    if (!msg) return;
+    try {
+      await navigator.clipboard.writeText(messageText(msg));
       toast('Copied to clipboard', 'success');
+    } catch {
+      toast('Could not copy to the clipboard.', 'error');
     }
   });
 }
@@ -641,14 +680,15 @@ function quickBookmark(messageId) {
   const btn = els.chatMessages.querySelector(`.bookmark-btn[data-id="${messageId}"]`);
   if (btn) {
     btn.classList.toggle('bookmarked', msg.bookmarked);
-    btn.innerHTML = `<i class="fa-solid fa-bookmark"></i> ${msg.bookmarked ? 'Bookmarked' : 'Bookmark'}`;
+    btn.innerHTML = `<i class="icon-bookmark"></i> ${msg.bookmarked ? 'Bookmarked' : 'Bookmark'}`;
   }
 
   if (msg.bookmarked) {
     const bk = {
       id: `bk_${Date.now()}`,
+      messageId,
       title: `AI Response — ${formatTime(msg.timestamp)}`,
-      note: msg.content.replace(/<[^>]+>/g, '').substring(0, 300),
+      note: messageText(msg).substring(0, 300),
       videoId: msg.videoTarget,
       createdAt: new Date(),
     };
@@ -656,13 +696,15 @@ function quickBookmark(messageId) {
     updateBookmarkBadge();
     toast('Message bookmarked', 'success');
   } else {
+    State.bookmarks = State.bookmarks.filter(bookmark => bookmark.messageId !== messageId);
+    updateBookmarkBadge();
     toast('Bookmark removed', 'info');
   }
 }
 
 async function sendMessage() {
   const text = els.chatInput.value.trim();
-  if (!text || State.isLoading) return;
+  if (!text || sessionBusy()) return;
 
   if (State.videos.length === 0) {
     toast('Add at least one YouTube video before chatting', 'warning');
@@ -687,23 +729,18 @@ async function sendMessage() {
   // Show typing
   State.isLoading = true;
   els.sendBtn.disabled = true;
-  els.typingIndicator.classList.remove('hidden');
-  setStatus('Thinking…', 'loading');
+  els.typingIndicator.hidden = false;
   scrollToBottom();
 
   try {
-    const aiResponse = await API.sendMessage(text, State.chatTarget);
+    const aiResponse = await API.sendMessage(text, userMsg.videoTarget);
     const aiMsg = { ...aiResponse, bookmarked: false };
     State.messages.push(aiMsg);
-    els.typingIndicator.classList.add('hidden');
     appendMessage(aiMsg);
-    setStatus('Ready');
   } catch (err) {
-    els.typingIndicator.classList.add('hidden');
     toast('Failed to get a response. Check your connection.', 'error');
-    setStatus('Error', 'error');
-    setTimeout(() => setStatus('Ready'), 3000);
   } finally {
+    els.typingIndicator.hidden = true;
     State.isLoading = false;
     els.sendBtn.disabled = false;
   }
@@ -725,7 +762,7 @@ function renderBookmarks() {
   const container = els.bookmarksList;
   if (State.bookmarks.length === 0) {
     container.innerHTML = `<div class="bookmarks-empty">
-      <i class="fa-solid fa-bookmark"></i>
+      <i class="icon-bookmark"></i>
       <p>No bookmarks yet. Bookmark AI responses from the chat or add custom ones here.</p>
     </div>`;
     return;
@@ -738,11 +775,11 @@ function renderBookmarks() {
         <div class="bookmark-card-header">
           <div class="bookmark-card-title">${escapeHtml(bk.title)}</div>
           <button class="bookmark-delete-btn" data-id="${bk.id}" title="Delete bookmark">
-            <i class="fa-solid fa-trash"></i>
+            <i class="icon-trash-2"></i>
           </button>
         </div>
         ${bk.note ? `<div class="bookmark-note">${escapeHtml(bk.note)}</div>` : ''}
-        ${video ? `<span class="bookmark-video-tag"><i class="fa-brands fa-youtube"></i> ${escapeHtml(video.title.substring(0, 30))}</span>` : ''}
+        ${video ? `<span class="bookmark-video-tag"><i class="icon-youtube"></i> ${escapeHtml(video.title.substring(0, 30))}</span>` : ''}
         <div class="bookmark-time">${formatDate(bk.createdAt)}</div>
       </div>
     `;
@@ -753,6 +790,12 @@ function renderBookmarks() {
       const id = e.currentTarget.dataset.id;
       const confirmed = await confirm_modal('Delete Bookmark', 'Are you sure you want to delete this bookmark?');
       if (confirmed) {
+        const bookmark = State.bookmarks.find(item => item.id === id);
+        const message = State.messages.find(item => item.id === bookmark?.messageId);
+        if (message) {
+          message.bookmarked = false;
+          renderChatMessages();
+        }
         State.bookmarks = State.bookmarks.filter(b => b.id !== id);
         renderBookmarks();
         updateBookmarkBadge();
@@ -794,14 +837,14 @@ function updateBookmarkBadge() {
 function renderNotesList() {
   const list = els.notesList;
   if (State.notes.length === 0) {
-    list.innerHTML = `<div style="font-size:0.72rem;color:var(--text-muted);text-align:center;padding:16px;">No notes yet</div>`;
+    list.innerHTML = '<p class="empty">No notes yet</p>';
     return;
   }
   list.innerHTML = State.notes.map(n => `
-    <div class="note-list-item ${State.activeNote?.id === n.id ? 'active' : ''}" data-id="${n.id}">
+    <button class="note-list-item ${State.activeNote?.id === n.id ? 'active' : ''}" data-id="${n.id}">
       <div class="note-list-title">${escapeHtml(n.title || 'Untitled Note')}</div>
       <div class="note-list-meta">${formatDate(n.updatedAt)}</div>
-    </div>
+    </button>
   `).join('');
   list.querySelectorAll('.note-list-item').forEach(item => {
     item.addEventListener('click', () => loadNoteInEditor(item.dataset.id));
@@ -834,8 +877,15 @@ els.newNoteBtn.addEventListener('click', () => {
 });
 
 els.saveNoteBtn.addEventListener('click', () => {
-  if (!State.activeNote) return;
-  const note = State.notes.find(n => n.id === State.activeNote.id);
+  if (!State.activeNote) {
+    if (!els.noteTitleInput.value.trim() && !els.noteEditorBody.textContent.trim()) {
+      toast('Add a title or some text first.', 'info');
+      return;
+    }
+    State.activeNote = { id: 'n_' + Date.now() };
+    State.notes.unshift(State.activeNote);
+  }
+  const note = State.activeNote;
   if (!note) return;
   note.title   = els.noteTitleInput.value.trim() || 'Untitled Note';
   note.content = els.noteEditorBody.innerHTML;
@@ -846,7 +896,7 @@ els.saveNoteBtn.addEventListener('click', () => {
 });
 
 els.deleteNoteBtn.addEventListener('click', async () => {
-  if (!State.activeNote) return;
+  if (!State.activeNote) return toast('Select a note first.', 'info');
   const confirmed = await confirm_modal('Delete Note', 'Are you sure you want to delete this note?');
   if (!confirmed) return;
   State.notes = State.notes.filter(n => n.id !== State.activeNote.id);
@@ -876,62 +926,70 @@ document.querySelectorAll('.toolbar-btn').forEach(btn => {
    HISTORY
 ═══════════════════════════════════════════════════════════ */
 async function renderHistorySessions() {
-  const history = await API.getSessionHistory();
-  const list = els.historySessionsList;
-  list.innerHTML = history.map(s => `
-    <div class="history-session-item" data-id="${s.id}">
-      <div class="history-session-name">${escapeHtml(s.name)}</div>
-      <div class="history-session-meta">
-        <span><i class="fa-solid fa-calendar"></i> ${s.createdAt}</span>
-        <span><i class="fa-solid fa-message"></i> ${s.messageCount ?? s.messages?.length ?? 0}</span>
-      </div>
-    </div>
-  `).join('');
+  els.historySessionsList.innerHTML = '<p class="empty">Loading sessions…</p>';
+  els.historyDetailPanel.replaceChildren();
+  try {
+    State.sessions = await API.getSessionHistory();
+    filterSessions();
+  } catch {
+    els.historySessionsList.innerHTML = '<p class="empty">Could not load sessions.</p>';
+  }
+}
 
-  list.querySelectorAll('.history-session-item').forEach((item, i) => {
+function filterSessions() {
+  const query = els.historySearch.value.trim().toLowerCase();
+  const sessions = State.sessions.filter(session =>
+    session.name.toLowerCase().includes(query) ||
+    session.messages.some(message => message.content.toLowerCase().includes(query))
+  );
+  const list = els.historySessionsList;
+  list.innerHTML = sessions.map(session => `
+    <button class="history-session-item">
+      <span class="history-session-name">${escapeHtml(session.name)}</span>
+      <span class="history-session-meta">${formatDate(session.createdAt)} · ${session.messageCount} ${session.messageCount === 1 ? 'message' : 'messages'}</span>
+    </button>
+  `).join('') || '<p class="empty">No sessions found</p>';
+  els.historyDetailPanel.replaceChildren();
+  list.querySelectorAll('.history-session-item').forEach((item, index) => {
     item.addEventListener('click', () => {
-      list.querySelectorAll('.history-session-item').forEach(x => x.classList.remove('active'));
+      list.querySelector('.active')?.classList.remove('active');
       item.classList.add('active');
-      renderHistoryDetail(history[i]);
+      renderHistoryDetail(sessions[index]);
     });
   });
+  list.firstElementChild?.click();
 }
+
+els.historySearch.addEventListener('input', filterSessions);
 
 function renderHistoryDetail(session) {
   const panel = els.historyDetailPanel;
-  if (!session.messages || session.messages.length === 0) {
-    panel.innerHTML = `<div class="history-empty"><i class="fa-solid fa-inbox"></i><p>No messages in this session</p></div>`;
-    return;
-  }
-  panel.innerHTML = session.messages.map(msg => `
-    <div class="history-message ${msg.role === 'user' ? 'user-msg' : 'ai-msg'}">
+  const header = document.createElement('div');
+  header.className = 'panel-bar';
+  const name = document.createElement('h3');
+  name.textContent = session.name;
+  const resume = document.createElement('button');
+  resume.className = 'btn-dark';
+  resume.textContent = 'Resume chat';
+  resume.addEventListener('click', () => resumeSession(session.id));
+  header.append(name, resume);
+  const messages = document.createElement('div');
+  messages.innerHTML = session.messages.map(msg => `
+    <div class="history-message">
       <div class="history-msg-header">
-        <span class="history-msg-sender ${msg.role === 'user' ? 'user' : 'ai'}">
-          ${msg.role === 'user' ? 'You' : 'VidMind AI'}
-        </span>
-        <span class="history-msg-time">${formatTime(msg.timestamp)}</span>
+        <strong>${msg.role === 'user' ? 'You' : 'VidMind AI'}</strong>
+        <span>${formatTime(msg.timestamp)}</span>
       </div>
-      <div class="history-msg-text">${escapeHtml(msg.content.replace(/<[^>]+>/g, ''))}</div>
+      <div class="history-msg-text">${escapeHtml(messageText(msg))}</div>
     </div>
-  `).join('');
+  `).join('') || '<p class="empty">No messages in this session</p>';
+  panel.replaceChildren(header, messages);
+  panel.scrollTop = 0;
 }
 
-let historySearchDebounce;
-els.historySearch.addEventListener('input', () => {
-  clearTimeout(historySearchDebounce);
-  historySearchDebounce = setTimeout(async () => {
-    const q = els.historySearch.value.trim();
-    if (!q) { renderHistorySessions(); return; }
-    const results = await API.searchHistory(q);
-    // Render search results — wire up to backend for real filtering
-  }, 300);
-});
-
-/* ═══════════════════════════════════════════════════════════
-   EXPORT
-═══════════════════════════════════════════════════════════ */
 els.exportBtns.forEach(btn => {
   btn.addEventListener('click', async () => {
+    $('exportMenu').open = false;
     const format = btn.dataset.format;
     setStatus(`Exporting ${format}…`, 'loading');
     try {
@@ -960,7 +1018,7 @@ function generateMarkdownExport() {
   State.messages.forEach(msg => {
     lines.push(`### ${msg.role === 'user' ? '👤 You' : '🤖 VidMind AI'}`);
     lines.push(`*${formatTime(msg.timestamp)}*\n`);
-    lines.push(msg.content.replace(/<[^>]+>/g, '') + '\n\n---\n');
+    lines.push(messageText(msg) + '\n\n---\n');
   });
   return lines.join('\n');
 }
@@ -968,7 +1026,7 @@ function generateMarkdownExport() {
 function generateTextExport() {
   return State.messages.map(msg => {
     const sender = msg.role === 'user' ? 'You' : 'VidMind AI';
-    return `[${formatTime(msg.timestamp)}] ${sender}:\n${msg.content.replace(/<[^>]+>/g, '')}\n`;
+    return `[${formatTime(msg.timestamp)}] ${sender}:\n${messageText(msg)}\n`;
   }).join('\n---\n\n');
 }
 
@@ -996,17 +1054,17 @@ function syncVideoSelects() {
    TOAST NOTIFICATIONS
 ═══════════════════════════════════════════════════════════ */
 const TOAST_ICONS = {
-  success: 'fa-circle-check',
-  error:   'fa-circle-xmark',
-  info:    'fa-circle-info',
-  warning: 'fa-triangle-exclamation',
+  success: 'icon-circle-check',
+  error: 'icon-circle-x',
+  info: 'icon-info',
+  warning: 'icon-triangle-alert',
 };
 
 function toast(message, type = 'info', duration = 3500) {
   const el = document.createElement('div');
   el.className = `toast ${type}`;
-  el.innerHTML = `<i class="toast-icon fa-solid ${TOAST_ICONS[type]}"></i><span>${escapeHtml(message)}</span>`;
-  els.toastContainer.appendChild(el);
+  el.innerHTML = `<i class="toast-icon ${TOAST_ICONS[type]}"></i><span>${escapeHtml(message)}</span>`;
+  els.toastContainer.replaceChildren(el);
   setTimeout(() => {
     el.classList.add('exit');
     setTimeout(() => el.remove(), 350);
@@ -1017,40 +1075,28 @@ function toast(message, type = 'info', duration = 3500) {
    CONFIRM MODAL
 ═══════════════════════════════════════════════════════════ */
 function confirm_modal(title, body) {
+  els.modalTitle.textContent = title;
+  els.modalBody.textContent = body;
+  els.modalOverlay.returnValue = '';
+  els.modalOverlay.showModal();
   return new Promise(resolve => {
-    els.modalTitle.textContent = title;
-    els.modalBody.textContent  = body;
-    els.modalOverlay.classList.remove('hidden');
-
-    const cleanup = () => {
-      els.modalOverlay.classList.add('hidden');
-      els.modalConfirm.removeEventListener('click', onConfirm);
-      els.modalCancel.removeEventListener('click', onCancel);
-    };
-    const onConfirm = () => { cleanup(); resolve(true);  };
-    const onCancel  = () => { cleanup(); resolve(false); };
-
-    els.modalConfirm.addEventListener('click', onConfirm);
-    els.modalCancel.addEventListener('click',  onCancel);
+    els.modalOverlay.addEventListener('close', () => resolve(els.modalOverlay.returnValue === 'confirm'), { once: true });
   });
 }
 
-els.modalOverlay.addEventListener('click', e => {
-  if (e.target === els.modalOverlay) els.modalCancel.click();
-});
-
-/* ═══════════════════════════════════════════════════════════
-   STATUS BAR
-═══════════════════════════════════════════════════════════ */
 function setStatus(text, type = 'success') {
   els.statusText.textContent = text;
-  const dot = els.statusText.previousElementSibling;
-  dot.className = 'status-dot' + (type !== 'success' ? ` ${type}` : '');
+  $('progress').hidden = type !== 'loading';
 }
 
-/* ═══════════════════════════════════════════════════════════
-   HELPERS
-═══════════════════════════════════════════════════════════ */
+function messageText(message) {
+  if (message.role === 'user') return message.content;
+  const template = document.createElement('template');
+  template.innerHTML = message.content;
+  template.content.querySelectorAll('p,li,br,div,h1,h2,h3,pre').forEach(block => block.after('\n'));
+  return template.content.textContent.trim();
+}
+
 function escapeHtml(str = '') {
   return String(str)
     .replace(/&/g,'&amp;').replace(/</g,'&lt;')
@@ -1073,14 +1119,6 @@ function formatDate(date) {
   return d.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
-function delay(ms) {
-  return new Promise(r => setTimeout(r, ms));
-}
-
-function randomId() {
-  return Math.random().toString(36).substring(2, 10);
-}
-
 function autoResizeTextarea(el) {
   el.style.height = 'auto';
   el.style.height = Math.min(el.scrollHeight, 160) + 'px';
@@ -1095,55 +1133,26 @@ function scrollToBottom() {
 /* ═══════════════════════════════════════════════════════════
    INIT
 ═══════════════════════════════════════════════════════════ */
-async function init() {
-  // Fetch session history from backend
-  try {
-    const history = await API.getSessionHistory();
-    if (history && Array.isArray(history)) {
-      State.sessions = history;
-    }
-  } catch(e) {
-    console.warn("Could not load session history", e);
-  }
-
-  // Auto-loading of previous session is disabled so it starts fresh.
-  // If still no session, create a new one
-  if (!State.currentSession || !State.currentSession.id) {
-    try {
-      const newSession = await API.createSession();
-      State.currentSession = newSession;
-    } catch(e) {
-      console.warn("Could not create initial session", e);
-    }
-  }
-
-  // Render initial state
-  renderVideoList();
-  renderChatMessages();
+function init() {
+  const mobileSearch = window.matchMedia('(max-width: 480px)');
+  const updatePlaceholder = () => {
+    els.videoUrlInput.placeholder = mobileSearch.matches
+      ? 'Search or paste link'
+      : 'Search YouTube or paste a video link';
+  };
+  mobileSearch.addEventListener('change', updatePlaceholder);
+  updatePlaceholder();
+  renderFeatured();
   renderBookmarks();
   renderNotesList();
-  syncVideoSelects();
-  updateBookmarkBadge();
-  updateSessionLabel();
-  updateInputContext();
-
-  // Load first note if available
-  if (State.notes.length > 0) loadNoteInEditor(State.notes[0].id);
-
-  // Populate history session select
-  els.sessionSelect.innerHTML = '<option value="">Load a session…</option>' +
-    State.sessions.map(s => `<option value="${s.id}">${s.name}</option>`).join('');
-
-  // Keyboard shortcut: Ctrl/Cmd+K → focus chat input
-  document.addEventListener('keydown', e => {
-    if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
-      e.preventDefault();
-      switchView('chat');
-      els.chatInput.focus();
+  document.addEventListener('keydown', event => {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k' && !document.querySelector('dialog[open]')) {
+      event.preventDefault();
+      if (State.currentView !== 'chat') switchView('chat');
+      if ($('discover').hidden) els.chatInput.focus();
+      else els.videoUrlInput.focus();
     }
   });
-
-  console.log('%c VidMind AI initialized ', 'background:#00d4ff;color:#060a0f;font-family:monospace;font-weight:bold;padding:4px 8px;border-radius:4px;');
 }
 
-document.addEventListener('DOMContentLoaded', init);
+init();
